@@ -40,7 +40,7 @@ services:
       - "data_db:/bitnami/postgresql"
 
   nginx:
-    image: bitnami/nginx:latest
+    image: crs4/lifemonitor-web-base:1.31.9.1
     depends_on:
       - "lm"
     ports:
@@ -56,7 +56,7 @@ services:
       - life_monitor
     volumes:
       - "./certs:/nginx/certs:ro"
-      - "./docker/nginx.conf:/opt/bitnami/nginx/conf/server_blocks/lm.conf:ro"
+      - "./docker/nginx.conf:/etc/nginx/conf.d/default.conf:ro"
       - "data_static_files:/app/lifemonitor/static:ro"
       - "data_specs:/app/specs:ro"
 
@@ -65,6 +65,13 @@ services:
     # to access the database, so the settings must match the environment
     # configuration set for db above.
     image: crs4/lifemonitor
+    pull_policy: never
+    build: &lm_build
+      context: .
+      dockerfile: docker/lifemonitor.Dockerfile
+      args:
+        USER_ID: "${USER_UID:-1000}"
+        GROUP_ID: "${USER_GID:-1000}"
     restart: "unless-stopped"
     depends_on:
       - "db"
@@ -92,6 +99,8 @@ services:
     # to access the database, so the settings must match the environment
     # configuration set for db above.
     image: crs4/lifemonitor
+    pull_policy: never
+    build: *lm_build
     entrypoint: /bin/bash
     restart: "no"
     command: |
@@ -122,6 +131,8 @@ services:
 
   worker:
     image: crs4/lifemonitor
+    pull_policy: never
+    build: *lm_build
     entrypoint: /usr/local/bin/worker_entrypoint.sh
     restart: "unless-stopped"
     depends_on:
@@ -148,6 +159,8 @@ services:
 
   ws_server:
     image: crs4/lifemonitor
+    pull_policy: never
+    build: *lm_build
     entrypoint: /usr/local/bin/wss-entrypoint.sh
     restart: "unless-stopped"
     depends_on:
@@ -195,6 +208,8 @@ volumes:
   data_redis:
   data_workflows:
   logs:
+  lifemonitor_certs:
+    name: lifemonitor_certs
 
 
 networks:
@@ -203,12 +218,12 @@ networks:
     # local instance of the Seek/WorkflowHub docker-compose by putting them
     # both on the same Docker network.  The configuration below will
     # instantiate the life monitor services on a docker network called
-    # `life_monitor` which is owned and managed by the LifeMonitor docker-compose.
+    # `lifemonitor_network` which is owned and managed by the LifeMonitor docker-compose.
     # To connect LifeMonitor to an existing network, set the property `name` below
     # to the name of the network name you'd like to connect and set
     # the property `external` to `true`, to declare the network as externally managed.
     # See the docker-compose network configuration reference for more details.
-    name: life_monitor
+    name: lifemonitor_network
     external: false
     # If are not using an external network, you can customize
     # the network address by uncommenting the lines below
