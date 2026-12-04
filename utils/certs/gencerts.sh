@@ -62,6 +62,14 @@ fi
 
 IPADDRESSES="$(echo "${NETWORK_DATA}" | "${gsed}" -En 's/127.0.0.1//;s/.*inet (addr:)?(([0-9]*\.){3}[0-9]*).*/\2/p;' | "${gsed}" -e ':a;N;$!ba;s/\n/,/g')"
 DOMAINS="lm,lm.local,lifemonitor,lifemonitor.local,lmtests,seek,nginx,wfhub,$(hostname),localhost"
+
+# Add nip.io wildcard domains for each detected IP address
+if [[ -n "${IPADDRESSES}" ]]; then
+    IFS=',' read -ra _ips <<< "${IPADDRESSES}"
+    for _ip in "${_ips[@]}"; do
+        [[ -n "${_ip}" ]] && DOMAINS="${DOMAINS},${_ip}.nip.io,*.${_ip}.nip.io,*.lm.${_ip}.nip.io"
+    done
+fi
 IMAGE_NAME="crs4/minica"
 
 # add extra domains
