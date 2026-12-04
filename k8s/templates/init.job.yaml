@@ -17,7 +17,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-{{- if not .Values.maintenanceMode.enabled -}}
+{{- if not .Values.maintenanceMode.enabled }}
 apiVersion: batch/v1
 kind: Job
 metadata:

@@ -54,8 +54,8 @@ metadata:
 spec:
   clusterIP: None
   selector:
-    app.kubernetes.io/name: nginx
-    app.kubernetes.io/instance: api
+    {{- include "chart.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: nginx
   ports:
     - name: metrics
       protocol: TCP
