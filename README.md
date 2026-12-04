@@ -15,31 +15,44 @@ workflows. Head over to the [LifeMonitor web
 site](https://crs4.github.io/life_monitor) for more information and instructions.
 
 
-## Getting Started
+## Getting Started (Docker Compose)
 
-You can easily set up your own ready-to-use LifeMonitor instance using the
-docker-compose deployment we distribute with this repository. A `Makefile`
-provides you with the basic actions necessary to manage the deployment.
-Type `make help` to list the available options.
+You can set up a ready-to-use LifeMonitor instance using the Docker Compose v2 deployment distributed with this repository. A `Makefile` wraps certificate generation, image builds, and service lifecycle management. Run `make help` to list all available targets.
 
-You can get a development / testing deployment of LifeMonitor with the
-following commands:
+### Quick Start
 
-0. `docker network create life_monitor`, to create the Docker network;
-1. `make start`, to start the main LifeMonitor services;
-2. `make start-aux-services`, to start the preconfigured instances of WorkflowHub and Jenkins.
+1. **Start the main LifeMonitor services** (Production mode):
+   ```bash
+   make start
+   ```
+   This automatically generates TLS certificates, builds the required Docker images (pass `SKIP_BUILD=1` to reuse existing local images), sets up the Docker network and log directory, and starts all core services (PostgreSQL, Redis, backend, workers, WebSocket server, NGINX, and Prometheus).
 
-To register the WorkflowHub instance with LifeMonitor, run:
+   For **Development mode**, run `make start-dev` instead.
 
+2. **Optional: start auxiliary testing services** (WorkflowHub/SEEK and Jenkins):
+   ```bash
+   make start-aux-services
+   ```
+   To register the local WorkflowHub instance with LifeMonitor, run:
+   ```bash
+   docker compose -f docker-compose.yml exec lm /bin/bash -c "flask registry add seek seek ehukdECYQNmXxgJslBqNaJ2J4lPtoX_GADmLNztE8MI DuKar5qYdteOrB-eTN4F5qYSp-YrgvAJbz1yMyoVGrk https://seek:3000 --redirect-uris https://seek:3000"
+   ```
+
+### Endpoints & Management
+
+* **LifeMonitor API & Account UI**: `https://localhost:8443` (also reachable via `https://<host-ip>:8443` or `https://<host-ip>.nip.io:8443`)
+* **Prometheus**: `http://localhost:9090`
+* **WorkflowHub** *(auxiliary)*: `https://seek:3000`
+* **Jenkins** *(auxiliary)*: `http://localhost:8080`
+
+Common lifecycle commands:
+```bash
+make ps      # show container status
+make logs    # follow Compose service logs
+make stop    # stop production services
+make down    # stop and remove containers
+make clean   # full cleanup (containers, volumes, certs, temp files)
 ```
-docker-compose exec lm /bin/bash -c "flask registry add seek seek ehukdECYQNmXxgJslBqNaJ2J4lPtoX_GADmLNztE8MI DuKar5qYdteOrB-eTN4F5qYSp-YrgvAJbz1yMyoVGrk https://seek:3000 --redirect-uris https://seek:3000"
-```
-
-You should now have the following services up and running:
-
-* **LifeMonitor** @ https://localhost:8443
-* **WorkflowHub** @ https://seek:3000
-* **Jenkins** @ http://localhost:8080
 
 For additional information, please refer to the [LifeMonitor administration
 guide](https://crs4.github.io/life_monitor/lm_admin_guide).
