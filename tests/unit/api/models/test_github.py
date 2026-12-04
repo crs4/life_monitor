@@ -21,7 +21,7 @@
 import logging
 import os
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import List, Optional
 from unittest.mock import MagicMock
 
