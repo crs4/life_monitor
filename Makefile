@@ -122,7 +122,9 @@ compose-files: docker-compose.base.yml \
 	settings.conf
 
 log_path:
-	mkdir -p $(LM_LOG_DIR)
+	@printf "\n$(bold)Preparing log directory ($(LM_LOG_DIR))...$(reset)\n"
+	@mkdir -p $(LM_LOG_DIR)
+	@printf "$(done)\n"
 
 prod:
 	$(eval LM_MODE=prod)
@@ -144,7 +146,7 @@ certs: ## Generate TLS certificates and JWT keys and sync them to lifemonitor_ce
 		cp -a "$$(pwd)/certs/" "$$(pwd)/tests/config/registries/seek/certs" && \
 		printf "$(done)\n" ; \
 	else \
-		printf "$(yellow)WARNING: Using existing certificates$(reset)\n" ; \
+		printf "\n$(yellow)WARNING: Using existing certificates$(reset)\n" ; \
 	fi
 	@if ! [[ -f "certs/jwt-key" && -f "certs/jwt-key.pub" ]]; then \
 		printf "\n$(bold)Generating JWT keys...$(reset)\n" ; \
@@ -152,7 +154,7 @@ certs: ## Generate TLS certificates and JWT keys and sync them to lifemonitor_ce
 		openssl rsa -in certs/jwt-key -pubout > certs/jwt-key.pub && \
 		printf "$(done)\n" ; \
 	else \
-		printf "$(yellow)WARNING: Using existing JWT keys$(reset)\n" ; \
+		printf "\n$(yellow)WARNING: Using existing JWT keys$(reset)\n" ; \
 	fi
 	@printf "\n$(bold)Syncing certificates to lifemonitor_certs volume...$(reset)\n"
 	@docker volume create lifemonitor_certs >/dev/null && \
@@ -198,11 +200,9 @@ ro_crates: interaction_experiments/data/crates
 			   "cd /data/tests/config/data && ls && python3 make-test-rocrates.py" ; \
 	printf "$(done)\n"
 
-
 permissions: certs
-	@chmod a+rx \
-		certs \
-		&& \
+	@printf "\n$(bold)Configuring file and directory permissions...$(reset)\n"
+	@chmod a+rx certs && \
 	chmod a+r \
 		certs/* \
 		docker/nginx.dev.conf \
@@ -211,9 +211,9 @@ permissions: certs
 		prometheus.dev.yml \
 		settings.conf \
 		tests/config/registries/seek/nginx.conf \
-		tests/config/registries/seek/doorkeeper.rb \
-	&& mkdir -p $(LM_LOG_DIR) && ([ ! -O $(LM_LOG_DIR) ] || chmod a+rwx $(LM_LOG_DIR))
-
+		tests/config/registries/seek/doorkeeper.rb && \
+	mkdir -p $(LM_LOG_DIR) && ([ ! -O $(LM_LOG_DIR) ] || chmod a+rwx $(LM_LOG_DIR))
+	@printf "$(done)\n"
 
 aux_images: tests/config/registries/seek/seek.Dockerfile certs
 	@printf "\n$(bold)Building auxiliary Docker images...$(reset)\n" ; \
