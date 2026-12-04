@@ -1,0 +1,73 @@
+name: GitHub Live Integration Tests
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 4 * * 1'   # Weekly on Monday at 04:00 UTC
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  TERM: xterm
+  DOCKER_BUILDKIT: 1
+
+jobs:
+  github-live-tests:
+    name: Run Live GitHub Integration Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Generate certificates
+        run: make certs
+
+      - name: Set software version
+        run: |
+          sw_version=$(python3 -c 'import lifemonitor; print(lifemonitor.__version__)')
+          echo "SOFTWARE_VERSION=${sw_version}" >> $GITHUB_ENV
+
+      - name: Build Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/lifemonitor.Dockerfile
+          tags: crs4/lifemonitor:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          load: true
+          build-args: |
+            SW_VERSION=${{ env.SOFTWARE_VERSION }}
+            BUILD_NUMBER=${{ github.run_number }}
+
+      - name: Start testing environment
+        run: |
+          SKIP_BUILD=1 SW_VERSION=${{ env.SOFTWARE_VERSION }} BUILD_NUMBER=${{ github.run_number }} SEEK_FINAL_WAIT_TIME=30 make start-testing
+        env:
+          GH_TESTING_SERVICE_URL: ${{ secrets.GH_TESTING_SERVICE_URL }}
+          GH_TESTING_SERVICE_TOKEN: ${{ secrets.GH_TESTING_SERVICE_TOKEN || github.token }}
+          GH_TESTING_SERVICE_TYPE: github
+          LM_LIVE_GITHUB_TESTS: "1"
+
+      - name: Run live GitHub integration tests
+        run: |
+          docker compose -f ./docker-compose.yml exec -T \
+            -e LM_LIVE_GITHUB_TESTS=1 \
+            -e GH_TESTING_SERVICE_TOKEN="${GH_TESTING_SERVICE_TOKEN}" \
+            lmtests /bin/bash -c "pytest -v tests/unit/api/models/test_github.py"
+        env:
+          GH_TESTING_SERVICE_TOKEN: ${{ secrets.GH_TESTING_SERVICE_TOKEN || github.token }}
+
+      - name: Teardown testing environment
+        if: always()
+        run: make down
