@@ -44,6 +44,27 @@ You should now have the following services up and running:
 For additional information, please refer to the [LifeMonitor administration
 guide](https://crs4.github.io/life_monitor/lm_admin_guide).
 
+## Kubernetes (Helm) Deployment
+
+The Helm chart under `k8s/` (v0.15.0) provides a self-contained, zero-configuration default deployment using official Docker Hub images for PostgreSQL (`postgres:13-alpine`) and Redis (`redis:7-alpine`), a dedicated NGINX reverse proxy, and Traefik Ingress routing:
+
+* **Default API Ingress host**: `api.lm.<node-ip>.nip.io` (auto-detected from the Kubernetes node IP via `k8s/Makefile`).
+* **Default replicas**: 1 replica for backend, workers, and auxiliary services.
+* **Persistent storage**: Configurable via `global.storageClass` (defaults to `longhorn` in `k8s/Makefile`).
+
+Manage the deployment from `k8s/` with `make`:
+
+```bash
+cd k8s
+make import-images   # optional: import local crs4/lifemonitor and nginx images into k3s
+make deploy          # install or upgrade release lm-api in namespace lifemonitor
+make status          # inspect pods, services, and ingress
+make logs            # follow backend pod logs
+make clean           # uninstall release and delete namespace
+```
+
+Run `make help` inside `k8s/` to see all available overrides (`NAMESPACE`, `RELEASE`, `IMAGE_TAG`, `INGRESS_CLASS`, `STORAGE_CLASS`).
+
 
 <br><br><br>
 <div align="center" style="text-align: center;">
