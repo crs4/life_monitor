@@ -11,7 +11,8 @@ done   := $(shell echo "$(green)DONE$(reset)")
 
 USER_UID := $(shell id -u)
 USER_GID := $(shell id -g)
-export USER_UID USER_GID
+LM_LOG_DIR ?= /tmp/lifemonitor-logs-$(USER_UID)
+export USER_UID USER_GID LM_LOG_DIR
 
 # utility function to prepare multi-valued CLI parameters
 # Usage: get_opts <PARAM_NAME> <PARAM_VALUE>
@@ -121,7 +122,7 @@ compose-files: docker-compose.base.yml \
 	settings.conf
 
 log_path:
-	mkdir -p /tmp/lifemonitor-logs
+	mkdir -p $(LM_LOG_DIR)
 
 prod:
 	$(eval LM_MODE=prod)
@@ -211,7 +212,7 @@ permissions: certs
 		settings.conf \
 		tests/config/registries/seek/nginx.conf \
 		tests/config/registries/seek/doorkeeper.rb \
-	&& mkdir -p /tmp/lifemonitor-logs && ([ ! -O /tmp/lifemonitor-logs ] || chmod a+rwx /tmp/lifemonitor-logs)
+	&& mkdir -p $(LM_LOG_DIR) && ([ ! -O $(LM_LOG_DIR) ] || chmod a+rwx $(LM_LOG_DIR))
 
 
 aux_images: tests/config/registries/seek/seek.Dockerfile certs
@@ -393,7 +394,7 @@ clean: ## Clean up environment (services, volumes, certs, and temp files)
 		printf "\n$(yellow)WARNING: nothing to remove. 'docker-compose.yml' file not found!$(reset)\n" ; \
 	fi
 	@printf "\n$(bold)Removing certs and temp files...$(reset)\n"
-	@rm -rf certs utils/certs/data tests/config/registries/seek/certs /tmp/lifemonitor-logs /tmp/.lifemonitor-testing-started
+	@rm -rf certs utils/certs/data tests/config/registries/seek/certs $(LM_LOG_DIR) /tmp/.lifemonitor-testing-started
 	@rm -rf {,.prod.,.dev.,.test.,.maintenance.}docker-compose.yml
 	@printf "$(done)\n"
 
