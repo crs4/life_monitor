@@ -143,7 +143,7 @@ jobs:
           TRAVIS_TESTING_SERVICE_TOKEN: ${{ secrets.TRAVIS_TESTING_SERVICE_TOKEN }}
           TRAVIS_TESTING_SERVICE_TYPE: travis
           GH_TESTING_SERVICE_URL: ${{ secrets.GH_TESTING_SERVICE_URL }}
-          GH_TESTING_SERVICE_TOKEN: ${{ secrets.GH_TESTING_SERVICE_TOKEN }}
+          GH_TESTING_SERVICE_TOKEN: ${{ secrets.GH_TESTING_SERVICE_TOKEN || github.token }}
           GH_TESTING_SERVICE_TYPE: github
           CACHE_FROM: type=gha
           CACHE_TO: type=gha,mode=max
@@ -155,7 +155,7 @@ jobs:
           TRAVIS_TESTING_SERVICE_TOKEN: ${{ secrets.TRAVIS_TESTING_SERVICE_TOKEN }}
           TRAVIS_TESTING_SERVICE_TYPE: travis
           GH_TESTING_SERVICE_URL: ${{ secrets.GH_TESTING_SERVICE_URL }}
-          GH_TESTING_SERVICE_TOKEN: ${{ secrets.GH_TESTING_SERVICE_TOKEN }}
+          GH_TESTING_SERVICE_TOKEN: ${{ secrets.GH_TESTING_SERVICE_TOKEN || github.token }}
           GH_TESTING_SERVICE_TYPE: github
       # Teardown testing environment
       - name: Teardown testing environment
