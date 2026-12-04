@@ -141,7 +141,9 @@ certs:
 		printf "\n$(done)\n" ; \
 	else \
 		echo "$(yellow)WARNING: Using existing JWT keys $(reset)" ; \
-	fi
+	fi ;\
+	docker volume create lifemonitor_certs >/dev/null && \
+	docker run --rm -v "$$(pwd)/certs:/src:ro" -v lifemonitor_certs:/dest alpine:3.20 sh -c "cp -a /src/. /dest/"
 
 lifemonitor: docker/lifemonitor.Dockerfile certs app.py gunicorn.conf.py ## Build LifeMonitor Docker image
 	@if [[ $(skip_build_opt) == 1 ]]; then \
@@ -149,11 +151,11 @@ lifemonitor: docker/lifemonitor.Dockerfile certs app.py gunicorn.conf.py ## Buil
 	else \
 		printf "\n$(bold)Building LifeMonitor Docker image...$(reset)\n" ; \
 		$(build_kit) docker $(build_cmd) \
-			--build-arg USER_ID=$(id -u) --build-arg GROUP_ID=$(id -g) \
+			--build-arg USER_ID=$$(id -u) --build-arg GROUP_ID=$$(id -g) \
 			--build-arg PIP_CACHE_DIR=/tmp/.buildx-cache/pip --build-arg NPM_CONFIG_CACHE=/tmp/.buildx-cache/npm \
 			$(cache_from_opt) $(cache_to_opt) \
 			${sw_version_arg} ${build_number_arg} ${tags_opt} ${labels_opt} ${platforms_opt} \
-			-f docker/lifemonitor.Dockerfile -t crs4/lifemonitor . ;\
+			-f docker/lifemonitor.Dockerfile -t crs4/lifemonitor . && \
 		printf "$(done)\n" ; \
 	fi
 
