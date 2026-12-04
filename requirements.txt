@@ -2,7 +2,7 @@ Authlib~=0.15.6
 apscheduler~=3.11.3
 boto3~=1.44.18
 Bcrypt-Flask==1.0.2
-bcrypt~=5.1.0
+bcrypt~=4.3.0
 click-option-group~=0.5.5
 connexion[swagger-ui]~=2.14.2
 cryptography>=51.0.1
