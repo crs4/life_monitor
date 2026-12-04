@@ -233,7 +233,7 @@ rateLimiting:
 lifemonitor:
   replicaCount: 1
 
-  image: &lifemonitorImage crs4/lifemonitor:0.21.0
+  image: &lifemonitorImage crs4/lifemonitor:0.22.0
   imagePullPolicy: &lifemonitorImagePullPolicy IfNotPresent
   imagePullSecrets: []
 
