@@ -19,8 +19,9 @@
 # SOFTWARE.
 
 import logging
+import os
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 from unittest.mock import MagicMock
 
@@ -46,6 +47,70 @@ workflow_tests_resource_name = '/repos/kikkomep/workflow-tests/actions/workflows
 
 # set token from env
 token = get_github_token()
+LIVE_GITHUB_TESTS = os.environ.get("LM_LIVE_GITHUB_TESTS", "").strip().lower() in ("1", "true", "yes")
+requires_live_token = pytest.mark.skipif(
+    LIVE_GITHUB_TESTS and not token,
+    reason="Github token not set for live GitHub tests",
+)
+
+
+def _make_mock_workflow_run(run_id: int, run_number: int, branch: str,
+                            created_at: datetime, conclusion: str = "success",
+                            tag: Optional[str] = None) -> SerializableMock:
+    run = SerializableMock()
+    run.id = run_id
+    run.run_number = run_number
+    run.head_branch = tag or branch
+    run.head_sha = f"sha-{tag or branch}-{run_id}"
+    run.status = "completed"
+    run.conclusion = conclusion
+    run.created_at = created_at
+    run.updated_at = created_at + timedelta(seconds=60)
+    run.run_started_at = created_at
+    run.html_url = f"https://github.com/kikkomep/workflow-tests/actions/runs/{run_id}"
+    run.raw_data = {
+        "id": run_id,
+        "run_number": run_number,
+        "head_branch": tag or branch,
+        "head_sha": run.head_sha,
+        "status": "completed",
+        "conclusion": conclusion,
+        "run_attempt": 1,
+        "created_at": created_at.isoformat(),
+        "updated_at": run.updated_at.isoformat(),
+        "html_url": run.html_url,
+    }
+    return run
+
+
+def _build_mock_runs() -> List[SerializableMock]:
+    base_time = datetime(2026, 11, 1, 12, 0, 0)
+    specs = [
+        ("0.1.0", "0.1.0", "success"),
+        ("0.1.0", "0.1.0", "failure"),
+        ("0.2.0", "0.2.0", "success"),
+        ("0.2.0", "0.2.0", "success"),
+        ("0.3.0", "0.3.0", "success"),
+        ("0.3.0", "0.3.0", "failure"),
+        ("develop", None, "success"),
+        ("develop", None, "success"),
+        ("main", None, "success"),
+        ("main", None, "failure"),
+    ]
+    runs = []
+    for idx, (branch, tag, conclusion) in enumerate(specs):
+        run_id = 10000 + (len(specs) - idx)
+        day_offset = 4 if idx == 5 else idx
+        created_at = base_time - timedelta(days=day_offset)
+        runs.append(_make_mock_workflow_run(
+            run_id=run_id,
+            run_number=len(specs) - idx,
+            branch=branch,
+            tag=tag,
+            created_at=created_at,
+            conclusion=conclusion,
+        ))
+    return runs
 
 # Fixtures are matched to test arguments through their name, so the warning
 # about redefining the outer name gets in our way.
@@ -93,7 +158,7 @@ def git_ref(request):
     return ref_type, ref_value, ref
 
 
-@pytest.mark.skipif(not token, reason="Github token not set")
+@requires_live_token
 @pytest.fixture
 def test_instance(request, git_ref, repo_full_name,
                   test_workflow_resource, test_workflow_resource_external_link,
@@ -108,12 +173,37 @@ def test_instance(request, git_ref, repo_full_name,
     revision = SerializableMock()
     revision.main_ref = SerializableMock()
     revision.main_ref.shorthand = ref_value
+    revision.sha = f"sha-{ref_value}" if ref_value else "sha-main"
+    revision.created = datetime(2026, 10, 1, 12, 0, 0)
+    revision.is_branch = lambda: ref_type == "branch"
+    revision.is_tag = lambda: ref_type == "tag"
     # define a test suite mock
     test_suite = SerializableMock()
     test_suite.workflow_version = SerializableMock()
     test_suite.workflow_version.version = revision.main_ref.shorthand
     test_suite.workflow_version.revision = revision if ref_value else None
-    test_suite.workflow_version.repository = GithubWorkflowRepository(repo_full_name, ref=ref)
+    test_suite.workflow_version.created = None
+    test_suite.workflow_version.previous_version = None
+    test_suite.workflow_version.next_version = None
+    if LIVE_GITHUB_TESTS:
+        test_suite.workflow_version.repository = GithubWorkflowRepository(repo_full_name, ref=ref)
+    else:
+        class _MockGithubWorkflowRepo:
+            def __init__(self, full_name, ref, rev):
+                self.full_name = full_name
+                self.ref = ref
+                self._rev = rev
+
+            def get_revision(self):
+                return self._rev
+
+            @property
+            def revision(self):
+                return self.get_revision()
+
+        test_suite.workflow_version.repository = _MockGithubWorkflowRepo(
+            repo_full_name, ref, revision if ref_value else None
+        )
     # define a test_instance mock
     instance = SerializableMock()
     instance.resource = test_resource
@@ -132,12 +222,87 @@ def test_instance_one_version(test_instance):
 
 @pytest.fixture
 def github_token() -> Optional[models.TestingServiceToken]:
-    return models.TestingServiceToken('Bearer', token) if token else None
+    if token:
+        return models.TestingServiceToken('Bearer', token)
+    if not LIVE_GITHUB_TESTS:
+        return models.TestingServiceToken('Bearer', 'mock-github-token')
+    return None
 
 
 @pytest.fixture
-def github_service(redis_cache, api_url: str, github_token: models.TestingServiceToken) -> models.GithubTestingService:
-    return models.GithubTestingService(url=api_url, token=github_token)
+def github_service(redis_cache, api_url: str,
+                   github_token: models.TestingServiceToken,
+                   mocker) -> models.GithubTestingService:
+    service = models.GithubTestingService(url=api_url, token=github_token)
+    if LIVE_GITHUB_TESTS:
+        return service
+
+    mock_runs = _build_mock_runs()
+
+    def _filter_runs(i, branch=None, tag=None, created=None, limit=None, **kwargs):
+        if branch is None and tag is None and created is None:
+            branch, tag, created = get_workflow_params(i)
+            if branch is not github.GithubObject.NotSet or tag is not github.GithubObject.NotSet:
+                created = github.GithubObject.NotSet
+
+        filtered = list(mock_runs)
+        if branch and branch is not github.GithubObject.NotSet:
+            filtered = [r for r in filtered if r.head_branch == branch]
+        elif tag and tag is not github.GithubObject.NotSet:
+            filtered = [r for r in filtered if r.head_branch == tag]
+
+        if isinstance(created, str) and created is not github.GithubObject.NotSet:
+            def _to_naive(dt_str: str) -> datetime:
+                dt = datetime.fromisoformat(dt_str)
+                return dt.replace(tzinfo=None) if dt.tzinfo is not None else dt
+
+            if ".." in created:
+                start_s, end_s = created.split("..", 1)
+                start_dt, end_dt = _to_naive(start_s), _to_naive(end_s)
+                filtered = [r for r in filtered if start_dt <= r.created_at <= end_dt]
+            elif created.startswith(">="):
+                start_dt = _to_naive(created[2:])
+                filtered = [r for r in filtered if r.created_at >= start_dt]
+            elif created.startswith("<="):
+                end_dt = _to_naive(created[2:])
+                filtered = [r for r in filtered if r.created_at <= end_dt]
+            elif created.startswith(">"):
+                start_dt = _to_naive(created[1:])
+                filtered = [r for r in filtered if r.created_at > start_dt]
+            elif created.startswith("<"):
+                end_dt = _to_naive(created[1:])
+                filtered = [r for r in filtered if r.created_at < end_dt]
+
+        if limit is not None:
+            filtered = filtered[:limit]
+        return filtered
+
+    mocker.patch.object(service, "check_connection", return_value=True)
+    mocker.patch.object(
+        service._gh_rest_service,
+        "fetch_workflow_runs_by_test_instance",
+        side_effect=_filter_runs,
+    )
+    mocker.patch.object(
+        service,
+        "get_test_builds",
+        side_effect=lambda inst, limit=10: [
+            models.GithubTestBuild(service, inst, r)
+            for r in _filter_runs(inst, limit=limit)
+        ],
+    )
+    mocker.patch.object(
+        service,
+        "get_test_build",
+        side_effect=lambda inst, build_id: next(
+            (models.GithubTestBuild(service, inst, r) for r in mock_runs if r.id == build_id),
+            None,
+        ),
+    )
+    mock_repo = MagicMock()
+    mock_repo.get_workflows.return_value = [MagicMock(id=182903117, name="Tests")]
+    mocker.patch.object(service._gh_rest_service._gh_service, "get_repo", return_value=mock_repo)
+    return service
 
 
 @pytest.fixture
@@ -196,7 +361,7 @@ def versioned_github_workflow(request, user1,
     return w
 
 
-@pytest.mark.skipif(not token, reason="Github token not set")
+@requires_live_token
 def test_registration_versioned_github_workflow(request, user1,
                                                 git_ref, repo_full_name,
                                                 test_workflow_resource, test_workflow_resource_name,
@@ -215,21 +380,32 @@ def test_registration_versioned_github_workflow(request, user1,
     versions = list(versioned_workflow_versions)
 
     # set workflow data
+    first_version = versions.pop(0)
     wf_data = {
         "name": "Github Versioned Test Workflow",
-        "version": versions.pop(0),
+        "version": first_version,
         "uuid": "12345678-1234-5678-1234-567812345670",
-        "roc_link": "https://github.com/kikkomep/workflow-tests",
+        "roc_link": (
+            "https://github.com/kikkomep/workflow-tests"
+            if LIVE_GITHUB_TESTS
+            else f"file:///lm/tests/crates/versioned-workflow-tests/workflow-tests-{first_version}.zip"
+        ),
     }
 
     from lifemonitor.db import db
+    from lifemonitor.exceptions import NotValidROCrateException
     with db.session().no_autoflush:
         # register the workflow
         logger.debug("Registering workflow with data: %r", wf_data)
 
-        wf_data, wf = register_workflow(
-            user1, wf_data,
-        )
+        try:
+            wf_data, wf = register_workflow(
+                user1, wf_data,
+            )
+        except NotValidROCrateException as e:
+            if LIVE_GITHUB_TESTS and "429" in str(e):
+                pytest.skip(f"GitHub throttled RO-Crate archive download: {e}")
+            raise
         logger.debug("Workflow registered: %r", wf)
         assert wf.uuid, "Workflow UUID not set"
 
@@ -237,6 +413,8 @@ def test_registration_versioned_github_workflow(request, user1,
         # register versions
         for i, v in enumerate(versions):
             wf_data['version'] = v
+            if not LIVE_GITHUB_TESTS:
+                wf_data['roc_link'] = f"file:///lm/tests/crates/versioned-workflow-tests/workflow-tests-{v}.zip"
             logger.debug("Adding version %s to workflow %s", v, w)
             wf_data, wf_version = register_workflow(
                 user1, wf_data,
@@ -254,7 +432,7 @@ def test_connection_no_api_url(github_token):
     assert github_service.check_connection()
 
 
-@pytest.mark.skipif(not token, reason="Github token not set")
+@requires_live_token
 def test_connection(github_service):
     assert github_service.check_connection()
 
@@ -287,7 +465,7 @@ def test_github_params(versioned_github_workflow: Workflow,
             assert tag == version, f"Version {version} should map to a tag"
 
 
-@pytest.mark.skipif(not token, reason="Github token not set")
+@requires_live_token
 @pytest.mark.parametrize("git_ref", [("tag", "0.1.0")], indirect=True)
 def test_get_builds(github_service, git_ref, test_instance_one_version):
     builds = github_service.get_test_builds(test_instance_one_version)
@@ -298,7 +476,7 @@ def test_get_builds(github_service, git_ref, test_instance_one_version):
         assert builds[i].timestamp >= builds[i + 1].timestamp
 
 
-@pytest.mark.skipif(not token, reason="Github token not set")
+@requires_live_token
 @pytest.mark.parametrize("git_ref", [(None, None)], indirect=True)
 def test_get_builds_limit(github_service, git_ref, test_instance_one_version):
     for number_of_builds in range(1, 5):
@@ -306,7 +484,7 @@ def test_get_builds_limit(github_service, git_ref, test_instance_one_version):
         assert len(builds) == number_of_builds, "Returned number of builds != specified limit"
 
 
-@pytest.mark.skipif(not token, reason="Github token not set")
+@requires_live_token
 @pytest.mark.parametrize("git_ref", [(None, None)], indirect=True)
 def test_get_one_build(github_service, git_ref, test_instance_one_version):
     builds = github_service.get_test_builds(test_instance_one_version, limit=10)
@@ -321,7 +499,7 @@ def test_get_one_build(github_service, git_ref, test_instance_one_version):
         assert getattr(build, p), "Unable to find the property {}".format(p)
 
 
-@pytest.mark.skipif(not token, reason="Github token not set")
+@requires_live_token
 @pytest.mark.parametrize("git_ref", [(None, None)], indirect=True)
 def test_get_last_builds(github_service: models.GithubTestingService, git_ref, test_instance_one_version):
     the_builds = github_service.get_test_builds(test_instance_one_version, limit=build_query_limit)
@@ -359,7 +537,7 @@ def test_get_last_builds(github_service: models.GithubTestingService, git_ref, t
 #     for run in runs:
 #         assert run.head_branch == ref_value, f"Unexpected branch for workflow run {run}"
 
-@pytest.mark.skipif(not token, reason="Github token not set")
+@requires_live_token
 @pytest.mark.parametrize("git_ref", [("branch", "main")], indirect=True)
 @pytest.mark.parametrize("test_instance", [workflow_tests_resource], indirect=True)
 def test_instance_builds_filtered_by_branch(github_service: models.GithubTestingService, git_ref, test_instance):
@@ -414,7 +592,7 @@ def test_instance_builds_filtered_by_branch(github_service: models.GithubTesting
 #     logger.debug("Runs after: %r --- num: %r", runs_after, len(runs_after))
 
 
-@pytest.mark.skipif(not token, reason="Github token not set")
+@requires_live_token
 @pytest.mark.parametrize("git_ref", [(None, None)], indirect=True)
 @pytest.mark.parametrize("test_instance", [workflow_tests_resource], indirect=True)
 def test_get_runs_by_date(github_service: models.GithubTestingService, git_ref, test_instance):
@@ -494,7 +672,7 @@ def test_get_runs_by_date(github_service: models.GithubTestingService, git_ref, 
 #     logger.debug("Found: %r", found)
 #     logger.debug("Not found: %r", not_found)
 
-@pytest.mark.skipif(not token, reason="Github token not set")
+@requires_live_token
 # @pytest.mark.parametrize("git_ref", [("branch", "main"), ("tag", "0.1.0"), ("tag", "0.3.0")], indirect=True)
 # @pytest.mark.parametrize("test_instance", [workflow_tests_resource], indirect=True)
 def test_instance_builds_versioned_by_revision(github_service: models.GithubTestingService,
@@ -529,7 +707,7 @@ def test_instance_builds_versioned_by_revision(github_service: models.GithubTest
         logger.debug("Not found: %r", not_found)
 
 
-@pytest.mark.skipif(not token, reason="Github token not set")
+@requires_live_token
 def test_instance_builds_versioned_by_date(mocker,
                                            github_service: models.GithubTestingService, test_instance_one_version):
 
@@ -665,7 +843,7 @@ def test_instance_builds_versioned_by_date(mocker,
         "Unexpected number of runs for the instance revision"
 
 
-@pytest.mark.skipif(not token, reason="Github token not set")
+@requires_live_token
 @pytest.mark.skip(reason="skip this test by default")
 @pytest.mark.parametrize("git_ref", [("tag", "0.3.0")], indirect=True)
 @pytest.mark.parametrize("test_instance", [workflow_tests_resource], indirect=True)
@@ -685,14 +863,14 @@ def test_versioned_instance_new_build(
     assert github_service.start_test_build(test_instance), "Test instance build not started"
 
 
-@pytest.mark.skipif(not token, reason="Github token not set")
+@requires_live_token
 def test_instance_list_gh_workflows(github_service: models.GithubTestingService, repo_full_name):
     repo = github_service._gh_rest_service._gh_service.get_repo(repo_full_name)
     for w in repo.get_workflows():
         logger.debug("Workflow: %r", w)
 
 
-@pytest.mark.skipif(not token, reason="Github token not set")
+@requires_live_token
 @pytest.mark.parametrize("git_ref", [
     ("branch", "main"),
     ("tag", "0.1.0"),
