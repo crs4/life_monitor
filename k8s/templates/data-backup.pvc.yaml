@@ -27,7 +27,9 @@ metadata:
   annotations:
     "helm.sh/resource-policy": keep
 spec:
-  storageClassName: {{ .Values.global.readWriteManyStorageClass }}
+{{- if and .Values.global.readWriteManyStorageClass (ne .Values.global.readWriteManyStorageClass "-") }}
+  storageClassName: {{ .Values.global.readWriteManyStorageClass | quote }}
+{{- end }}
   accessModes:
   - ReadWriteMany
   resources:

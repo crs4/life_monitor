@@ -40,4 +40,4 @@ services:
 
 networks:
   life_monitor:
-    name: life_monitor
+    name: lifemonitor_network

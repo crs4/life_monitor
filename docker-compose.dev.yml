@@ -68,7 +68,7 @@ services:
       - "/lm/lifemonitor/static/dist"
 
   dev_proxy:
-    image: bitnami/nginx:1.28.0
+    image: crs4/lifemonitor-web-base:1.31.9.1
     depends_on:
       - "db"
       - "redis"
@@ -86,10 +86,13 @@ services:
       - life_monitor
     volumes:
       - "./certs:/nginx/certs:ro"
-      - "./docker/nginx.dev.conf:/opt/bitnami/nginx/conf/server_blocks/lm.conf:ro"
+      - "./docker/nginx.dev.conf:/etc/nginx/conf.d/default.conf:ro"
 
   github_event_proxy:
     image: crs4/smeeio
+    build:
+      context: .
+      dockerfile: docker/smee.io.Dockerfile
     restart: "unless-stopped"
     command: |
       sh -c "smee --url https://smee.io/$$GITHUB_INTEGRATION_EVENTS_CHANNEL --target https://dev_proxy:8443/integrations/github"

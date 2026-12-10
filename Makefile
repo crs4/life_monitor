@@ -1,13 +1,18 @@
 # set the default interpreter
 SHELL := /bin/bash
 
-# set output colors
-bold   := $(shell tput bold)
-reset  := $(shell tput sgr0)
-red    := $(shell tput setaf 1)
-green  := $(shell tput setaf 2)
-yellow := $(shell tput setaf 3)
+# set output colors (safe in non-TTY environments)
+bold   := $(shell tput bold 2>/dev/null || true)
+reset  := $(shell tput sgr0 2>/dev/null || true)
+red    := $(shell tput setaf 1 2>/dev/null || true)
+green  := $(shell tput setaf 2 2>/dev/null || true)
+yellow := $(shell tput setaf 3 2>/dev/null || true)
 done   := $(shell echo "$(green)DONE$(reset)")
+
+USER_UID := $(shell id -u)
+USER_GID := $(shell id -g)
+LM_LOG_DIR ?= /tmp/lifemonitor-logs-$(USER_UID)
+export USER_UID USER_GID LM_LOG_DIR
 
 # utility function to prepare multi-valued CLI parameters
 # Usage: get_opts <PARAM_NAME> <PARAM_VALUE>
@@ -17,9 +22,16 @@ define get_opts
 	$(shell opts=""; values=($(2)); for (( i=0; i<$${#values[@]}; i++)); do opts="$$opts --$(1) '$${values[$$i]}'"; done; echo "$$opts")
 endef
 
-# set docker-compose command and log level options
+# render merged docker-compose.yml from base (if present) + given compose files
+define render_compose
+	@base=$$(if [[ -f "docker-compose.yml" ]]; then echo "-f docker-compose.yml"; fi); \
+	$(docker_compose) $${base} $(1) config > docker-compose.yml.tmp && \
+	mv docker-compose.yml.tmp docker-compose.yml
+endef
+
+# prefer Docker Compose v2 plugin, fall back to legacy docker-compose
 log_level_opt :=
-ifeq ($(shell command -v "docker-compose" 2> /dev/null),)
+ifeq ($(shell docker compose version >/dev/null 2>&1 && echo ok),ok)
 	docker_compose := docker compose
 else
 	docker_compose := docker-compose
@@ -100,7 +112,7 @@ endif
 
 all: images
 
-images: lifemonitor smeeio
+images: lifemonitor smeeio ## Build core Docker images (lifemonitor and smeeio)
 
 compose-files: docker-compose.base.yml \
 	docker-compose.dev.yml \
@@ -110,7 +122,9 @@ compose-files: docker-compose.base.yml \
 	settings.conf
 
 log_path:
-	mkdir -p /tmp/lifemonitor-logs
+	@printf "\n$(bold)Preparing log directory ($(LM_LOG_DIR))...$(reset)\n"
+	@mkdir -p $(LM_LOG_DIR)
+	@printf "$(done)\n"
 
 prod:
 	$(eval LM_MODE=prod)
@@ -118,7 +132,7 @@ prod:
 dev:
 	$(eval LM_MODE=dev)
 
-certs: 
+certs: ## Generate TLS certificates and JWT keys and sync them to lifemonitor_certs volume
 	@if ! [[ -f "certs/lm.key" && -f "certs/lifemonitor.ca.crt" ]]; then \
 		printf "\n$(bold)Generating certificates...$(reset)\n" ; \
 		mkdir -p certs && \
@@ -128,20 +142,24 @@ certs:
 		mv certs/ca.pem certs/lifemonitor.ca.crt && \
 		mv certs/cert.pem certs/lm.crt && \
 		mv certs/key.pem certs/lm.key && \
-		chmod 644 certs/*.{key,crt}; \
-		cp -a "$$(pwd)/certs/" $$(pwd)/tests/config/registries/seek/certs ; \
-		printf "\n$(done)\n"; \
+		chmod 644 certs/*.{key,crt} && \
+		cp -a "$$(pwd)/certs/" "$$(pwd)/tests/config/registries/seek/certs" && \
+		printf "$(done)\n" ; \
 	else \
-		echo "$(yellow)WARNING: Using existing certificates$(reset)" ; \
-	fi ;\
-	if ! [[ -f "certs/jwt-key" && -f "certs/jwt-key.pub" ]]; then \
-		printf "\n$(bold)Generating JWT keys...$(reset)\n" ; \
-		openssl genrsa -out certs/jwt-key 4096 ; \
-		openssl rsa -in certs/jwt-key -pubout > certs/jwt-key.pub ; \
-		printf "\n$(done)\n" ; \
-	else \
-		echo "$(yellow)WARNING: Using existing JWT keys $(reset)" ; \
+		printf "\n$(yellow)WARNING: Using existing certificates$(reset)\n" ; \
 	fi
+	@if ! [[ -f "certs/jwt-key" && -f "certs/jwt-key.pub" ]]; then \
+		printf "\n$(bold)Generating JWT keys...$(reset)\n" ; \
+		openssl genrsa -out certs/jwt-key 4096 && \
+		openssl rsa -in certs/jwt-key -pubout > certs/jwt-key.pub && \
+		printf "$(done)\n" ; \
+	else \
+		printf "\n$(yellow)WARNING: Using existing JWT keys$(reset)\n" ; \
+	fi
+	@printf "\n$(bold)Syncing certificates to lifemonitor_certs volume...$(reset)\n"
+	@docker volume create lifemonitor_certs >/dev/null && \
+	docker run --rm -v "$$(pwd)/certs:/src:ro" -v lifemonitor_certs:/dest alpine:3.20 sh -c "cp -a /src/. /dest/"
+	@printf "$(done)\n"
 
 lifemonitor: docker/lifemonitor.Dockerfile certs app.py gunicorn.conf.py ## Build LifeMonitor Docker image
 	@if [[ $(skip_build_opt) == 1 ]]; then \
@@ -149,11 +167,11 @@ lifemonitor: docker/lifemonitor.Dockerfile certs app.py gunicorn.conf.py ## Buil
 	else \
 		printf "\n$(bold)Building LifeMonitor Docker image...$(reset)\n" ; \
 		$(build_kit) docker $(build_cmd) \
-			--build-arg USER_ID=$(id -u) --build-arg GROUP_ID=$(id -g) \
+			--build-arg USER_ID=$$(id -u) --build-arg GROUP_ID=$$(id -g) \
 			--build-arg PIP_CACHE_DIR=/tmp/.buildx-cache/pip --build-arg NPM_CONFIG_CACHE=/tmp/.buildx-cache/npm \
 			$(cache_from_opt) $(cache_to_opt) \
 			${sw_version_arg} ${build_number_arg} ${tags_opt} ${labels_opt} ${platforms_opt} \
-			-f docker/lifemonitor.Dockerfile -t crs4/lifemonitor . ;\
+			-f docker/lifemonitor.Dockerfile -t crs4/lifemonitor . && \
 		printf "$(done)\n" ; \
 	fi
 
@@ -182,11 +200,9 @@ ro_crates: interaction_experiments/data/crates
 			   "cd /data/tests/config/data && ls && python3 make-test-rocrates.py" ; \
 	printf "$(done)\n"
 
-
 permissions: certs
-	@chmod a+rx \
-		certs \
-		&& \
+	@printf "\n$(bold)Configuring file and directory permissions...$(reset)\n"
+	@chmod a+rx certs && \
 	chmod a+r \
 		certs/* \
 		docker/nginx.dev.conf \
@@ -195,9 +211,9 @@ permissions: certs
 		prometheus.dev.yml \
 		settings.conf \
 		tests/config/registries/seek/nginx.conf \
-		tests/config/registries/seek/doorkeeper.rb \
-	&& mkdir -p /tmp/lifemonitor-logs && chmod a+rw /tmp/lifemonitor-logs
-
+		tests/config/registries/seek/doorkeeper.rb && \
+	mkdir -p $(LM_LOG_DIR) && ([ ! -O $(LM_LOG_DIR) ] || chmod a+rwx $(LM_LOG_DIR))
+	@printf "$(done)\n"
 
 aux_images: tests/config/registries/seek/seek.Dockerfile certs
 	@printf "\n$(bold)Building auxiliary Docker images...$(reset)\n" ; \
@@ -206,87 +222,55 @@ aux_images: tests/config/registries/seek/seek.Dockerfile certs
 	#        tests/config/registries/seek/ ; \
 	printf "$(done)\n"
 
-start: images compose-files log_path prod reset_compose permissions ## Start LifeMonitor in a Production environment
-	@printf "\n$(bold)Starting production services...$(reset)\n" ; \
-	base=$$(if [[ -f "docker-compose.yml" ]]; then echo "-f docker-compose.yml"; fi) ; \
-	echo "$$(USER_UID=$$(id -u) USER_GID=$$(id -g) \
-			 $(docker_compose) $${base} \
-				   -f docker-compose.base.yml \
-				   -f docker-compose.monitoring.yml \
-				   config)" > docker-compose.yml \
-	&& cp {,.prod.}docker-compose.yml \
-	&& $(docker_compose) -f docker-compose.yml up -d redis db init lm worker ws_server nginx prometheus ;\
+start: images compose-files log_path prod reset_compose permissions ## Start LifeMonitor in Production mode
+	@printf "\n$(bold)Starting production services...$(reset)\n"
+	$(call render_compose,-f docker-compose.base.yml -f docker-compose.monitoring.yml)
+	@cp {,.prod.}docker-compose.yml && \
+	$(docker_compose) -f docker-compose.yml up -d redis db init lm worker ws_server nginx prometheus && \
 	printf "$(done)\n"
 
-start-dev: images compose-files dev log_path reset_compose permissions ## Start LifeMonitor in a Development environment
-	@printf "\n$(bold)Starting development services...$(reset)\n" ; \
-	base=$$(if [[ -f "docker-compose.yml" ]]; then echo "-f docker-compose.yml"; fi) ; \
-	echo "$$(USER_UID=$$(id -u) USER_GID=$$(id -g) \
-	         $(docker_compose) $${base} \
-	               -f docker-compose.base.yml \
-				   -f docker-compose.monitoring.yml \
-				   -f docker-compose.dev.yml \
-				   config)" > docker-compose.yml \
-	&& cp {,.dev.}docker-compose.yml \
-	&& $(docker_compose) -f docker-compose.yml up -d redis db dev_proxy github_event_proxy init lm worker ws_server prometheus nginx ;\
+start-dev: images compose-files dev log_path reset_compose permissions ## Start LifeMonitor in Development mode
+	@printf "\n$(bold)Starting development services...$(reset)\n"
+	$(call render_compose,-f docker-compose.base.yml -f docker-compose.monitoring.yml -f docker-compose.dev.yml)
+	@cp {,.dev.}docker-compose.yml && \
+	$(docker_compose) -f docker-compose.yml up -d redis db dev_proxy github_event_proxy init lm worker ws_server prometheus nginx && \
 	printf "$(done)\n"
 
-.start-testing: compose-files aux_images ro_crates log_path images reset_compose permissions ## Start LifeMonitor in a Testing environment
-	@base=$$(if [[ -f "docker-compose.yml" ]]; then echo "-f docker-compose.yml"; fi) ; \
-	echo "$$(USER_UID=$$(id -u) USER_GID=$$(id -g) \
-			$(docker_compose) $${base} \
-				-f docker-compose.extra.yml \
-				-f docker-compose.base.yml \
-				-f docker-compose.monitoring.yml \
-				-f docker-compose.dev.yml \
-				-f docker-compose.test.yml \
-				config)" > docker-compose.yml \
-	&& cp {,.test.}docker-compose.yml \
-	&& $(docker_compose) -f docker-compose.yml up -d db lmtests seek jenkins webserver worker ws_server \
-	&& $(docker_compose) -f ./docker-compose.yml \
-		exec -T lmtests /bin/bash -c "SEEK_FINAL_WAIT_TIME=$(seek_final_wait_time) tests/wait-for-seek.sh 600" \
-	&& $(docker_compose) exec lmtests pytest tests/test_users.py::test_user1[RegistryType.SEEK] > /dev/null 2>&1 || echo "Testing environment initialized!" \
-	&& $(docker_compose) restart db lmtests \
-	&& printf "$(done)\n" 
+.start-testing: compose-files aux_images ro_crates log_path images reset_compose permissions
+	$(call render_compose,-f docker-compose.extra.yml -f docker-compose.base.yml -f docker-compose.monitoring.yml -f docker-compose.dev.yml -f docker-compose.test.yml)
+	@cp {,.test.}docker-compose.yml && \
+	$(docker_compose) -f docker-compose.yml up -d db lmtests seek jenkins webserver worker ws_server && \
+	$(docker_compose) -f ./docker-compose.yml \
+		exec -T lmtests /bin/bash -c "SEEK_FINAL_WAIT_TIME=$(seek_final_wait_time) tests/wait-for-seek.sh 600" && \
+	($(docker_compose) exec lmtests pytest tests/test_users.py::test_user1[RegistryType.SEEK] > /dev/null 2>&1 || echo "Testing environment initialized!") && \
+	$(docker_compose) restart db lmtests && \
+	printf "$(done)\n"
 
-start-testing:
-	@printf "\n$(bold)Starting testing services...$(reset)\n " ; \
-	if [ -f /tmp/.lifemonitor-testing-started ]; then \
-		printf "$(yellow)WARNING: Testing environment already started, skipping...$(reset)" ; \
+start-testing: ## Start LifeMonitor in Testing mode
+	@printf "\n$(bold)Starting testing services...$(reset)\n"
+	@if [ -f /tmp/.lifemonitor-testing-started ]; then \
+		printf "$(yellow)WARNING: Testing environment already started, skipping...$(reset)\n" ; \
 	else \
 		$(MAKE) .start-testing && touch /tmp/.lifemonitor-testing-started ; \
 	fi
 
-start-maintenance: compose-files aux_images ro_crates log_path images reset_compose permissions ## Start LifeMonitor in a Testing environment
-	@printf "\n$(bold)Starting testing services...$(reset)\n" ; \
-	base=$$(if [[ -f "docker-compose.yml" ]]; then echo "-f docker-compose.yml"; fi) ; \
-	echo "$$(USER_UID=$$(id -u) USER_GID=$$(id -g) \
-				$(docker_compose) $${base} \
-				-f docker-compose.extra.yml \
-				-f docker-compose.base.yml \
-				-f docker-compose.monitoring.yml \
-				-f docker-compose.dev.yml \
-				-f docker-compose.maintenance.yml \
-				config)" > docker-compose.yml \
-	&& cp {,.maintenance.}docker-compose.yml \
-	&& $(docker_compose) -f docker-compose.yml up -d db redis lm ws_server nginx console ;\
+start-maintenance: compose-files aux_images ro_crates log_path images reset_compose permissions ## Start LifeMonitor in Maintenance mode
+	@printf "\n$(bold)Starting maintenance services...$(reset)\n"
+	$(call render_compose,-f docker-compose.extra.yml -f docker-compose.base.yml -f docker-compose.monitoring.yml -f docker-compose.dev.yml -f docker-compose.maintenance.yml)
+	@cp {,.maintenance.}docker-compose.yml && \
+	$(docker_compose) -f docker-compose.yml up -d db redis lm ws_server nginx console && \
 	printf "$(done)\n"
 
-start-nginx: certs docker-compose.base.yml permissions ## Start a nginx front-end proxy for the LifeMonitor back-end
-	@printf "\n$(bold)Starting nginx proxy...$(reset)\n" ; \
-	base=$$(if [[ -f "docker-compose.yml" ]]; then echo "-f docker-compose.yml"; fi) ; \
-	echo "$$(USER_UID=$$(id -u) USER_GID=$$(id -g) \
-			 $(docker_compose) $${base} \
-				    -f docker-compose.base.yml config)" > docker-compose.yml \
-		  && $(docker_compose) up -d nginx ; \
+start-nginx: certs docker-compose.base.yml permissions ## Start nginx front-end proxy for LifeMonitor back-end
+	@printf "\n$(bold)Starting nginx proxy...$(reset)\n"
+	$(call render_compose,-f docker-compose.base.yml)
+	@$(docker_compose) -f docker-compose.yml up -d nginx && \
 	printf "$(done)\n"
 
-start-aux-services: aux_images ro_crates docker-compose.extra.yml permissions ## Start auxiliary services (i.e., Jenkins, Seek) useful for development and testing
-	@printf "\n$(bold)Starting auxiliary services...$(reset)\n" ; \
-	base=$$(if [[ -f "docker-compose.yml" ]]; then echo "-f docker-compose.yml"; fi) ; \
-	echo "$$(USER_UID=$$(id -u) USER_GID=$$(id -g) \
-	      $(docker_compose) $${base} -f docker-compose.extra.yml config)" > docker-compose.yml \
-	      && $(docker_compose) up -d seek jenkins ; \
+start-aux-services: aux_images ro_crates docker-compose.extra.yml permissions ## Start auxiliary services (Jenkins, Seek)
+	@printf "\n$(bold)Starting auxiliary services...$(reset)\n"
+	$(call render_compose,-f docker-compose.extra.yml)
+	@$(docker_compose) -f docker-compose.yml up -d seek jenkins && \
 	printf "$(done)\n"
 
 # start-jupyter: aux_images docker-compose.extra.yml ## Start jupyter service
@@ -308,126 +292,120 @@ tests: start-testing ## CI utility to setup, run tests and teardown a testing en
 	@printf "\n$(bold)Running tests...$(reset)\n" ; \
 	$(docker_compose) -f ./docker-compose.yml \
 		exec -T lmtests /bin/bash -c "pytest --reruns 2 --reruns-delay 5 --durations=10 --color=yes tests --order-dependencies"; \
-	  result=$$?; \
-	  	printf "\n$(bold)Teardown services...$(reset)\n" ; \
-	  	USER_UID=$$(id -u) USER_GID=$$(id -g) \
-		$(docker_compose) -f docker-compose.extra.yml \
-				   -f docker-compose.base.yml \
-				   -f docker-compose.monitoring.yml \
-				   -f docker-compose.dev.yml \
-				   -f docker-compose.test.yml \
-				   down ; \
-		printf "$(done)\n" ; \fix/gen-invalid-lm-config
-	  exit $$?
+	result=$$?; \
+	printf "\n$(bold)Teardown services...$(reset)\n" ; \
+	$(docker_compose) -f docker-compose.extra.yml \
+			   -f docker-compose.base.yml \
+			   -f docker-compose.monitoring.yml \
+			   -f docker-compose.dev.yml \
+			   -f docker-compose.test.yml \
+			   down ; \
+	printf "$(done)\n" ; \
+	exit $$result
 
-stop-aux-services: docker-compose.extra.yml ## Stop all auxiliary services (i.e., Jenkins, Seek)
-	@echo "$(bold)Teardown auxiliary services...$(reset)" ; \
-	$(docker_compose) -f docker-compose.extra.yml $(log_level_opt) stop ; \
+stop-aux-services: docker-compose.extra.yml ## Stop all auxiliary services (Jenkins, Seek)
+	@printf "\n$(bold)Stopping auxiliary services...$(reset)\n"
+	@$(docker_compose) -f docker-compose.extra.yml $(log_level_opt) stop && \
 	printf "$(done)\n"
 
 # stop-jupyter: docker-compose.jupyter.yml ## Stop jupyter service
-# 	@echo "$(bold)Stopping auxiliary services...$(reset)" ; \
-# 	$(docker_compose) -f docker-compose.jupyter.yml --log-level ERROR stop ; \
-# 	printf "$(done)\n"
+# 	@printf "\n$(bold)Stopping auxiliary services...$(reset)\n"
+# 	@$(docker_compose) -f docker-compose.jupyter.yml --log-level ERROR stop
+# 	@printf "$(done)\n"
 
-stop-nginx: docker-compose.yml ## Stop the nginx front-end proxy for the LifeMonitor back-end
-	@echo "$(bold)Stopping nginx service...$(reset)" ; \
-	$(docker_compose) -f docker-compose.yml stop nginx ; \
+stop-nginx: docker-compose.yml ## Stop the nginx front-end proxy
+	@printf "\n$(bold)Stopping nginx service...$(reset)\n"
+	@$(docker_compose) -f docker-compose.yml stop nginx && \
 	printf "$(done)\n"
 
-stop-testing: compose-files ## Stop all the services in the Testing Environment
-	@echo "$(bold)Stopping services...$(reset)" ; \
-	USER_UID=$$(id -u) USER_GID=$$(id -g) \
-	$(docker_compose) -f docker-compose.extra.yml \
+stop-testing: compose-files ## Stop all services in Testing mode
+	@printf "\n$(bold)Stopping testing services...$(reset)\n"
+	@$(docker_compose) -f docker-compose.extra.yml \
 				   -f docker-compose.base.yml \
 				   -f docker-compose.monitoring.yml \
 				   -f docker-compose.dev.yml \
 				   -f docker-compose.test.yml \
-				   $(log_level_opt) stop db lmtests seek jenkins webserver worker ws_server ; \
-	rm -f  /tmp/.lifemonitor-testing-started ; \
+				   $(log_level_opt) stop db lmtests seek jenkins webserver worker ws_server && \
+	rm -f /tmp/.lifemonitor-testing-started && \
 	printf "$(done)\n"
 
-stop-dev: compose-files ## Stop all services in the Develop Environment
-	@echo "$(bold)Stopping development services...$(reset)" ; \
-	USER_UID=$$(id -u) USER_GID=$$(id -g) \
-	$(docker_compose) -f docker-compose.base.yml \
+stop-dev: compose-files ## Stop all services in Development mode
+	@printf "\n$(bold)Stopping development services...$(reset)\n"
+	@$(docker_compose) -f docker-compose.base.yml \
 				   -f docker-compose.dev.yml \
 				   -f docker-compose.monitoring.yml \
-				   stop init lm db github_event_proxy dev_proxy nginx redis worker ws_server prometheus ; \
+				   stop init lm db github_event_proxy dev_proxy nginx redis worker ws_server prometheus && \
 	printf "$(done)\n"
 
-stop: compose-files ## Stop all the services in the Production Environment
-	@echo "$(bold)Stopping production services...$(reset)" ; \
-	USER_UID=$$(id -u) USER_GID=$$(id -g) \
-	$(docker_compose) -f docker-compose.base.yml \
+stop: compose-files ## Stop all services in Production mode
+	@printf "\n$(bold)Stopping production services...$(reset)\n"
+	@$(docker_compose) -f docker-compose.base.yml \
 				   -f docker-compose.monitoring.yml \
-				   $(log_level_opt) stop init nginx lm db prometheus redis worker ws_server ; \
+				   $(log_level_opt) stop init nginx lm db prometheus redis worker ws_server && \
 	printf "$(done)\n"
 
-stop-all: ## Stop all the services
+stop-all: ## Stop all running services
 	@if [[ -f "docker-compose.yml" ]]; then \
-		echo "$(bold)Stopping all services...$(reset)" ; \
-		USER_UID=$$(id -u) USER_GID=$$(id -g) \
-		$(docker_compose) stop ; \
+		printf "\n$(bold)Stopping all services...$(reset)\n" ; \
+		$(docker_compose) -f docker-compose.yml stop && \
+		printf "$(done)\n" ; \
+	else \
+		printf "\n$(yellow)WARNING: nothing to stop. 'docker-compose.yml' file not found!$(reset)\n\n" ; \
+	fi
+
+logs: ## Follow Compose service logs
+	@$(docker_compose) -f docker-compose.yml logs -f
+
+ps: ## Show status of Compose containers
+	@$(docker_compose) -f docker-compose.yml ps -a
+
+reset_compose:
+	@if [[ $${SKIP_RESET_COMPOSE} -eq 1 ]]; then \
+		printf "\n$(bold)Skip reset of docker-compose services$(reset)\n" ; \
+	elif [[ -f "docker-compose.yml" ]]; then \
+		cmp -s docker-compose.yml .$(LM_MODE).docker-compose.yml ; \
+		RETVAL=$$? ; \
+		if [ $${RETVAL} -ne 0 ]; then \
+			current_mode=$$(if [[ "${LM_MODE}" == "dev" ]]; then echo "production" ; else echo "development" ; fi) ; \
+			printf "\n$(bold)Teardown $${current_mode} services...$(reset)\n" ; \
+			$(docker_compose) down && \
+			rm -f docker-compose.yml && \
+			rm -rf /tmp/.lifemonitor-testing-started && \
+			printf "$(done)\n" ; \
+		fi \
+	fi
+
+down: ## Teardown all services
+	@if [[ -f "docker-compose.yml" ]]; then \
+		printf "\n$(bold)Teardown all services...$(reset)\n" ; \
+		$(docker_compose) -f docker-compose.yml down && \
+		rm -rf /tmp/.lifemonitor-testing-started && \
 		printf "$(done)\n" ; \
 	else \
 		printf "\n$(yellow)WARNING: nothing to remove. 'docker-compose.yml' file not found!$(reset)\n\n" ; \
 	fi
 
-reset_compose:
-	@if [[ $${SKIP_RESET_COMPOSE} -eq 1 ]]; then \
-		echo -e "\n$(bold)Skip reset of docker-compose services $(reset)" ;\
-	elif [[ -f "docker-compose.yml" ]]; then \
-		cmp -s docker-compose.yml .$(LM_MODE).docker-compose.yml ; \
-		RETVAL=$$? ; \
-		if [ $${RETVAL} -ne 0 ]; then \
-			current_mode=$$(if [[ "${LM_MODE}" == "DEV" ]]; then echo "production" ; else echo "development" ; fi) ; \
-			echo "$(bold)Teardown $${current_mode} services...$(reset)" ; \
-			USER_UID=$$(id -u) USER_GID=$$(id -g) \
-			$(docker_compose) down ; \
-			rm docker-compose.yml ; \
-			rm -rf /tmp/.lifemonitor-testing-started ; \
-			printf "$(done)\n" ; \
-		fi \
-	fi
-
-down: ## Teardown all the services
+clean: ## Clean up environment (services, volumes, certs, and temp files)
 	@if [[ -f "docker-compose.yml" ]]; then \
-	echo "$(bold)Teardown all services...$(reset)" ; \
-	USER_UID=$$(id -u) USER_GID=$$(id -g) \
-	$(docker_compose) down ; \
-	rm -rf /tmp/.lifemonitor-testing-started ; \
-	printf "$(done)\n" ; \
+		printf "\n$(bold)Teardown all services...$(reset)\n" ; \
+		$(docker_compose) -f docker-compose.yml down -v --remove-orphans && \
+		printf "$(done)\n" ; \
 	else \
-		printf "\n$(yellow)WARNING: nothing to remove. 'docker-compose.yml' file not found!$(reset)\n\n" ; \
+		printf "\n$(yellow)WARNING: nothing to remove. 'docker-compose.yml' file not found!$(reset)\n" ; \
 	fi
-
-clean: ## Clean up the working environment (i.e., running services, network, volumes, certs and temp files)
-	@if [[ -f "docker-compose.yml" ]]; then \
-		echo "$(bold)Teardown all services...$(reset)" ; \
-		USER_UID=$$(id -u) USER_GID=$$(id -g) \
-		$(docker_compose) down -v --remove-orphans ; \
-		printf "$(done)\n"; \
-		else \
-			printf "$(yellow)WARNING: nothing to remove. 'docker-compose.yml' file not found!$(reset)\n" ; \
-	fi
-	@printf "\n$(bold)Removing certs...$(reset) " ; \
-	rm -rf certs && rm -rf utils/certs/data && rm -rf tests/config/registries/seek/certs \
-	rm -rf /tmp/lifemonitor-logs \
-	rm -rf /tmp/.lifemonitor-testing-started \
+	@printf "\n$(bold)Removing certs and temp files...$(reset)\n"
+	@rm -rf certs utils/certs/data tests/config/registries/seek/certs $(LM_LOG_DIR) /tmp/.lifemonitor-testing-started
+	@rm -rf {,.prod.,.dev.,.test.,.maintenance.}docker-compose.yml
 	@printf "$(done)\n"
-	@printf "\n$(bold)Removing temp files...$(reset) " ; \
-	rm -rf {,.prod.,.dev.,.test.}docker-compose.yml
-	@printf "$(done)\n\n"
 
 .DEFAULT_GOAL := help
 
 help: ## Show help
-	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "\033[36m%-30s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "\033[36m%-24s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 .PHONY: all images aux_images prod dev certs \
 		lifemonitor smeeio ro_crates webserver \
-		start start-dev start-testing .start-testing start-nginx start-aux-services \
-		run-tests tests \
+		start start-dev start-testing .start-testing start-maintenance start-nginx start-aux-services \
+		run-tests tests logs ps \
 		stop-aux-services stop-nginx stop-testing \
-		stop-dev stop stop-all down reset_compose clean
+		stop-dev stop stop-all down reset_compose clean help
